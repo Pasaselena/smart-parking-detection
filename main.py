@@ -38,11 +38,14 @@ def run(source, spots, loop):
     cap = open_source(source)
     delay_ms = int(1000 / get_fps(cap))   # play at the video's real speed
     prev = time.time()
+    proc_times = []
 
     for frame in read_frames(cap, loop=loop):
 
         output = draw_spots(frame, spots)
+        start = time.time()
         binary = process_frame(frame)
+       
 
         free = 0
         for pts in spots:
@@ -57,6 +60,7 @@ def run(source, spots, loop):
             x, y = pts[0]
             cv2.putText(output, str(count), (x, y - 10),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
+        proc_times.append(time.time() - start)    
 
         # Measured processing speed (FPS) - becomes important on Raspberry Pi
         now = time.time()
@@ -76,6 +80,10 @@ def run(source, spots, loop):
     cap.release()
     cv2.destroyAllWindows()
 
+    if proc_times:
+        avg_ms = 1000 * sum(proc_times) / len(proc_times)
+        print(f"Average processing time: {avg_ms:.1f} ms per frame")
+        print(f"Max possible FPS: {1000 / avg_ms:.0f}")
 
 def main():
     parser = argparse.ArgumentParser(description="Smart Parking viewer")
