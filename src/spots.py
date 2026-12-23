@@ -24,7 +24,9 @@ def save_spots(spots, path=config.DEFAULT_SPOTS_FILE):
             for i, pts in enumerate(spots)
         ]
     }
-    path.write_text(json.dumps(data, indent=2))
+    # utf-8 and "\n" line ends: the file is the same on Windows and on the Pi
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps(data, indent=2))
 
 
 def load_spots(path=config.DEFAULT_SPOTS_FILE):
@@ -34,7 +36,7 @@ def load_spots(path=config.DEFAULT_SPOTS_FILE):
         raise FileNotFoundError(
             f"No spots file at {path}. Run select_spots.py first."
         )
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     spots = [s["points"] for s in data["spots"]]
     for i, pts in enumerate(spots, start=1):
         if len(pts) != config.POINTS_PER_SPOT:
@@ -70,9 +72,18 @@ def crop_spot(frame, points):
     Returns the bounding-box crop and a mask where pixels inside the
     polygon are 255 and outside are 0.
     """
+    (x, y, w, h), mask = spot_mask(points)
+    crop = frame[y:y + h, x:x + w]
+    return crop, mask
+
+
+def spot_mask(points):
+    """Bounding box (x, y, w, h) of a spot and its polygon mask.
+
+    The mask has the size of the box: 255 inside the polygon, 0 outside.
+    """
     pts = np.array(points, dtype=np.int32)
     x, y, w, h = cv2.boundingRect(pts)
-    crop = frame[y:y + h, x:x + w]
     mask = np.zeros((h, w), dtype=np.uint8)
     cv2.fillPoly(mask, [pts - [x, y]], 255)
-    return crop, mask
+    return (x, y, w, h), mask

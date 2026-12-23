@@ -19,3 +19,9 @@ Thumbs.db
 .vscode/
 .idea/
 *.code-workspace
+
+# Tests
+.pytest_cache/
+
+# Automatic copies of your own spots (made by scripts/make_sample_video.py)
+data/parking_spots.backup*.json

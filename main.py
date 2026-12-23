@@ -1,89 +1,99 @@
-"""Play the video and draw the saved parking spots on every frame.
+"""Play the video and show which parking bays are FREE or FULL.
 
-Week 1: only shows the spots (no detection yet).
-Later weeks will add pre-processing and FREE / FULL decisions here.
+Every frame goes through the detector (src/detector.py): pre-processing,
+white pixel count per bay, decision and smoothing. The result is drawn on
+the frame (green = FREE, red = FULL).
 
 Usage:
     python main.py
     python main.py --source my_video.mp4 --loop
-    python main.py --snapshot outputs/week1.png   # save one frame, no window
+    python main.py --method classic --smoothing 1   # Week 3 behaviour
+    python main.py --headless                       # no window (e.g. Pi without a screen)
+    python main.py --snapshot outputs/result.png    # save one frame, no window
 """
 
 import argparse
+import sys
 import time
 from pathlib import Path
 
 import cv2
-import numpy as np
 
 from src import config
-from src.spots import draw_spots, load_spots
+from src.detector import OccupancyDetector, count_free, draw_results
+from src.spots import load_spots
 from src.video_source import get_first_frame, get_fps, open_source, read_frames
-from src.occupancy import count_white, is_full
-from src.preprocess import process_frame
 
 
 WINDOW = "Smart Parking"
 
 
-def save_snapshot(source, spots, out_path):
+def save_snapshot(source, detector, out_path):
+    """Save the first frame with its FREE / FULL result."""
     frame = get_first_frame(source)
+    results = detector.update(frame)
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    cv2.imwrite(str(out_path), draw_spots(frame, spots))
+    cv2.imwrite(str(out_path), draw_results(frame, detector.spots, results))
     print(f"Snapshot saved to {out_path}")
 
 
-def run(source, spots, loop):
+def print_summary(proc_times, results):
+    """Timing of the processing and the state of every bay at the end."""
+    if not proc_times:
+        print("No frames were processed.")
+        return
+    avg_ms = 1000 * sum(proc_times) / len(proc_times)
+    print(f"Frames processed: {len(proc_times)}")
+    print(f"Average processing time: {avg_ms:.1f} ms per frame")
+    print(f"Max possible FPS: {1000 / avg_ms:.0f}")
+    states = ["FULL" if r["full"] else "FREE" for r in results]
+    print("Final status: " + "  ".join(
+        f"{r['id']}:{state}" for r, state in zip(results, states)))
+    print(f"Free: {count_free(results)}/{len(results)}")
+
+
+def run(source, detector, loop, headless=False):
     cap = open_source(source)
     delay_ms = int(1000 / get_fps(cap))   # play at the video's real speed
-    prev = time.time()
+    prev = time.perf_counter()
     proc_times = []
+    results = []
 
-    for frame in read_frames(cap, loop=loop):
+    try:
+        for frame in read_frames(cap, loop=loop):
+            # Only the detection is timed, not the drawing or the window
+            start = time.perf_counter()
+            results = detector.update(frame)
+            proc = time.perf_counter() - start
+            proc_times.append(proc)
 
-        output = draw_spots(frame, spots)
-        start = time.time()
-        binary = process_frame(frame)
-       
+            if headless:
+                continue
 
-        free = 0
-        for pts in spots:
-            count = count_white(binary, pts)
-            if is_full(count):
-                color = config.COLOR_FULL
-            else:
-                color = config.COLOR_FREE
-                free = free + 1
-            polygon = np.array(pts, dtype=np.int32)
-            cv2.polylines(output, [polygon], True, color, 3)
-            x, y = pts[0]
-            cv2.putText(output, str(count), (x, y - 10),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
-        proc_times.append(time.time() - start)    
+            # Measured display speed (FPS) - becomes important on Raspberry Pi
+            now = time.perf_counter()
+            fps = 1.0 / max(now - prev, 1e-6)
+            prev = now
 
-        # Measured processing speed (FPS) - becomes important on Raspberry Pi
-        now = time.time()
-        fps = 1.0 / max(now - prev, 1e-6)
-        prev = now
-        cv2.putText(output, f"Free: {free}/{len(spots)}  FPS: {fps:.0f}", (20, 70),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, config.COLOR_TEXT, 2)
+            cv2.imshow(WINDOW, draw_results(frame, detector.spots, results, fps))
+            cv2.imshow("Processed", detector.binary)
+            # The processing already used part of the frame time
+            wait_ms = max(1, delay_ms - int(1000 * proc))
+            key = cv2.waitKey(wait_ms) & 0xFF
+            if key in (ord("q"), 27):
+                break
+            if key == ord("p"):        # pause until any key
+                cv2.waitKey(0)
+    except KeyboardInterrupt:      # Ctrl+C, e.g. to stop a headless camera run
+        print("Stopped by the user.")
+    finally:
+        cap.release()
+        if not headless:
+            cv2.destroyAllWindows()
 
-        cv2.imshow(WINDOW, output)
-        cv2.imshow("Processed", binary)
-        key = cv2.waitKey(delay_ms) & 0xFF
-        if key in (ord("q"), 27):
-            break
-        if key == ord("p"):        # pause until any key
-            cv2.waitKey(0)
-        
-    cap.release()
-    cv2.destroyAllWindows()
+    print_summary(proc_times, results)
 
-    if proc_times:
-        avg_ms = 1000 * sum(proc_times) / len(proc_times)
-        print(f"Average processing time: {avg_ms:.1f} ms per frame")
-        print(f"Max possible FPS: {1000 / avg_ms:.0f}")
 
 def main():
     parser = argparse.ArgumentParser(description="Smart Parking viewer")
@@ -94,17 +104,42 @@ def main():
     parser.add_argument("--loop", action="store_true",
                         help="restart the video when it ends")
     parser.add_argument("--snapshot", metavar="PNG",
-                        help="save the first frame with spots and exit")
+                        help="save the first frame with its result and exit")
+    parser.add_argument("--method", choices=config.METHODS,
+                        default=config.DEFAULT_METHOD,
+                        help="classic = fixed threshold (Week 3), "
+                             "dynamic = follows the light (Week 5)")
+    parser.add_argument("--smoothing", type=int, metavar="N",
+                        default=config.SMOOTHING_FRAMES,
+                        help="frames in a row needed to change a bay's "
+                             "state (1 = off)")
+    parser.add_argument("--headless", action="store_true",
+                        help="no window: process the source to its end and "
+                             "print the timing summary and final status")
     args = parser.parse_args()
 
-    spots = load_spots(args.spots)
-    print(f"Loaded {len(spots)} parking spots.")
+    if args.headless and args.loop:
+        print("Note: --loop is ignored with --headless (it would never end).")
+        args.loop = False
 
-    if args.snapshot:
-        save_snapshot(args.source, spots, args.snapshot)
-    else:
-        run(args.source, spots, args.loop)
+    # Expected problems (missing file, wrong spots) end with a short message
+    try:
+        spots = load_spots(args.spots)
+        print(f"Loaded {len(spots)} parking spots.")
+        detector = OccupancyDetector(spots, args.method, args.smoothing)
+        if args.snapshot:
+            save_snapshot(args.source, detector, args.snapshot)
+        else:
+            run(args.source, detector, args.loop, args.headless)
+    except (OSError, ValueError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+    except (KeyError, TypeError) as error:
+        print(f"Error: {args.spots} is not a valid spots file ({error!r}).",
+              file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

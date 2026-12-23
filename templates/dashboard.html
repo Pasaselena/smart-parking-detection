@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Akıllı Otopark</title>
+<style>
+  :root {
+    --bg: #f4f5f7; --card: #ffffff; --text: #1c2430; --muted: #5d6878;
+    --line: #d9dde3; --free: #1a7f37; --free-bg: #e6f4ea;
+    --full: #c62828; --full-bg: #fdecea; --warn-bg: #fff4d6; --warn: #7a5200;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+    line-height: 1.4;
+  }
+  main { max-width: 1100px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 1.4rem; margin: 8px 0 16px; }
+  h2 { font-size: 1rem; margin: 0 0 12px; color: var(--muted); font-weight: 600; }
+  .panel {
+    background: var(--card); border: 1px solid var(--line);
+    border-radius: 8px; padding: 16px; margin-bottom: 16px;
+  }
+  .message {
+    display: none; padding: 12px 16px; border-radius: 8px; margin-bottom: 16px;
+    background: var(--warn-bg); color: var(--warn); border: 1px solid #e8cf8a;
+    font-weight: 600;
+  }
+  .message.error { background: var(--full-bg); color: var(--full); border-color: #f1b5b0; }
+  .message.show { display: block; }
+  .layout { display: grid; grid-template-columns: 1fr; gap: 16px; }
+  @media (min-width: 860px) { .layout { grid-template-columns: 320px 1fr; } }
+  .free-count { font-size: 4.5rem; font-weight: 700; line-height: 1; color: var(--free); }
+  .free-count.none { color: var(--full); }
+  .free-label { font-size: 1.1rem; margin-top: 6px; }
+  .facts { margin: 16px 0 0; padding: 0; list-style: none; color: var(--muted); font-size: 0.9rem; }
+  .facts li { display: flex; justify-content: space-between; padding: 4px 0; border-top: 1px solid var(--line); }
+  .facts span:last-child { color: var(--text); font-variant-numeric: tabular-nums; }
+  .bays { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; }
+  .bay { border: 2px solid var(--free); background: var(--free-bg); border-radius: 8px; padding: 10px; text-align: center; }
+  .bay.full { border-color: var(--full); background: var(--full-bg); }
+  .bay-name { font-size: 0.85rem; color: var(--muted); }
+  .bay-state { font-size: 1.15rem; font-weight: 700; color: var(--free); }
+  .bay.full .bay-state { color: var(--full); }
+  .bay-score { font-size: 0.75rem; color: var(--muted); }
+  .stale { opacity: 0.45; }
+  .video { width: 100%; height: auto; display: block; border-radius: 4px; background: #222; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Akıllı Otopark – Canlı Durum</h1>
+
+  <div id="lost" class="message" role="alert">Sunucuyla bağlantı koptu. Yeniden deneniyor…</div>
+  <div id="error" class="message error" role="alert"></div>
+
+  <div class="layout">
+    <div>
+      <section class="panel" id="summary">
+        <h2>Boş park yeri</h2>
+        <div class="free-count" id="free">–</div>
+        <div class="free-label" id="free-label">Bekleniyor…</div>
+        <ul class="facts">
+          <li><span>Dolu</span><span id="full">–</span></li>
+          <li><span>Toplam</span><span id="total">–</span></li>
+          <li><span>Yöntem</span><span id="method">–</span></li>
+          <li><span>Hız</span><span id="fps">–</span></li>
+          <li><span>İşlem süresi</span><span id="ms">–</span></li>
+          <li><span>Son güncelleme</span><span id="updated">–</span></li>
+        </ul>
+      </section>
+    </div>
+    <div>
+      <section class="panel">
+        <h2>Park yerleri</h2>
+        <div class="bays" id="bays"></div>
+      </section>
+      <section class="panel">
+        <h2>Canlı görüntü</h2>
+        <img class="video" id="video" src="/video" alt="Park yerleri işaretlenmiş canlı kamera görüntüsü">
+      </section>
+    </div>
+  </div>
+</main>
+
+<script>
+  var METHOD_NAMES = { classic: "Klasik", dynamic: "Dinamik" };
+  var connected = true;
+
+  function byId(id) { return document.getElementById(id); }
+  function setText(id, text) { byId(id).textContent = text; }
+
+  function addDiv(parent, className, text) {
+    var div = document.createElement("div");
+    div.className = className;
+    div.textContent = text;
+    parent.appendChild(div);
+    return div;
+  }
+
+  function formatScore(score, method) {
+    if (method === "classic") { return score + " piksel"; }
+    return "%" + (100 * score).toFixed(1);
+  }
+
+  function showBays(status) {
+    var box = byId("bays");
+    box.textContent = "";                       // remove the old cards
+    status.spots.forEach(function (spot) {
+      var card = addDiv(box, spot.full ? "bay full" : "bay", "");
+      addDiv(card, "bay-name", "Yer " + spot.id);
+      addDiv(card, "bay-state", spot.full ? "DOLU" : "BOŞ");
+      addDiv(card, "bay-score", formatScore(spot.score, status.method));
+    });
+  }
+
+  function showStatus(status) {
+    var hasData = status.spots.length > 0;
+    setText("free", hasData ? status.free : "–");
+    byId("free").className = "free-count" + (hasData && status.free === 0 ? " none" : "");
+    setText("free-label", hasData ? status.total + " yerden " + status.free + " tanesi boş"
+                                  : "Bekleniyor…");
+    setText("full", hasData ? status.full : "–");
+    setText("total", status.total);
+    setText("method", METHOD_NAMES[status.method] || status.method);
+    setText("fps", status.fps.toFixed(1) + " kare/sn");
+    setText("ms", status.processing_ms.toFixed(1) + " ms");
+    setText("updated", status.updated_at
+      ? new Date(status.updated_at).toLocaleTimeString("tr-TR") : "–");
+    showBays(status);
+
+    var error = byId("error");
+    error.textContent = status.error ? "Video kaynağı hatası: " + status.error : "";
+    error.className = "message error" + (status.error ? " show" : "");
+    setStale(!status.running);
+  }
+
+  function setStale(stale) {
+    byId("summary").className = "panel" + (stale ? " stale" : "");
+    byId("bays").className = "bays" + (stale ? " stale" : "");
+  }
+
+  function setConnected(ok) {
+    byId("lost").className = "message" + (ok ? "" : " show");
+    if (ok && !connected) {
+      byId("video").src = "/video?t=" + Date.now();   // restart the stream
+    }
+    if (!ok) { setStale(true); }
+    connected = ok;
+  }
+
+  function refresh() {
+    fetch("/api/status", { cache: "no-store" })
+      .then(function (response) {
+        if (!response.ok) { throw new Error("HTTP " + response.status); }
+        return response.json();
+      })
+      .then(function (status) { setConnected(true); showStatus(status); })
+      .catch(function () { setConnected(false); });
+  }
+
+  refresh();
+  setInterval(refresh, 1000);
+</script>
+</body>
+</html>
